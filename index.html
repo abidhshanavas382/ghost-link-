@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ml">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ghost Link</title>
+<style>
+:root{color-scheme:dark;--bg:#071418;--pane:#0f252c;--ink:#d8f3ee;--hot:#ffb454;--line:#2b535c}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px ui-monospace,Menlo,monospace;padding:env(safe-area-inset-top) 10px env(safe-area-inset-bottom)}
+h1{margin:10px 0;color:var(--hot);font-size:22px}
+.row{display:flex;gap:6px;margin:4px 0}
+input{flex:1;min-width:0;background:var(--pane);color:var(--ink);border:1px solid var(--line);padding:10px;font:inherit}
+button,label{background:var(--pane);color:var(--hot);border:1px solid var(--hot);padding:10px;font:inherit}
+#log{flex:1;overflow:auto;border-block:1px solid var(--line);padding:6px 0;margin:6px 0}
+#log p{margin:6px 0;overflow-wrap:anywhere}
+img{max-width:80%;display:block}
+#videos{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:4px;max-height:40dvh;overflow:auto}
+video{width:100%;background:#000}
+audio{max-width:100%;display:block}
+</style>
+</head>
+<body>
+<h1>Ghost Link</h1>
+<div class="row"><input id="name" placeholder="Your name"></div>
+<div>Your code: <b id="me">connecting…</b></div>
+<div class="row"><input id="peer" placeholder="Friend’s code" autocapitalize="off"><button id="link">Connect</button></div>
+<div class="row" style="flex-wrap:wrap"><button id="call">Voice call</button><button id="vcall">Video call</button><button id="end">End call</button><button id="rec">Record voice</button><label>Photo<input id="pic" type="file" accept="image/*" hidden></label></div>
+<div id="videos"></div>
+<div id="log" aria-live="polite"></div>
+<div class="row"><input id="msg" placeholder="Message"><button id="send">Send</button></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const conns=new Map(),calls=new Map();
+let recorder,stream;
+const myName=()=>$('name').value.trim()||'Friend';
+const id='ghost-'+Array.from(crypto.getRandomValues(new Uint8Array(5)),b=>b.toString(16).padStart(2,'0')).join('');
+const peer=new Peer(id);
+function add(text,el){
+  const p=document.createElement('p'),s=document.createElement('span');
+  p.append(s);if(el)p.append(el);$('log').append(p);
+  let i=0;const t=setInterval(()=>{
+    i+=2;
+    s.textContent=text.slice(0,i)+(i<text.length?'#$%&@'[i%5]:'');
+    if(i>=text.length)clearInterval(t);
+    $('log').scrollTop=$('log').scrollHeight;
+  },25);
+}
+function media(who,kind,data,type){
+  const el=document.createElement(kind);
+  el.src=URL.createObjectURL(new Blob([data],{type}));
+  if(kind==='audio')el.controls=true;
+  add(who+(kind==='img'?' photo':' voice message'),el);
+}
+function wire(c,invited){
+  c.on('open',()=>{
+    if(!invited)c.send({kind:'peers',list:[...conns.keys()]});
+    conns.set(c.peer,c);add('Linked with '+c.peer+' ('+conns.size+' online)');
+  });
+  c.on('data',d=>{
+    if(d.kind==='peers'){if(invited)d.list.forEach(join);return}
+    const who=String(d.name)+':';
+    d.kind==='text'?add(who+' '+d.data):media(who,d.kind,d.data,d.type);
+  });
+  c.on('close',()=>{conns.delete(c.peer);drop(c.peer);add(c.peer+' left')});
+}
+function join(p){
+  if(peer.disconnected){peer.reconnect();return add('Reconnecting. Tap Connect again in a few seconds')}
+  if(p&&p!==id&&!conns.has(p))wire(peer.connect(p,{reliable:true}),true);
+}
+function send(o){
+  if(!conns.size){add('Connect to a friend first');return false}
+  o.name=myName();conns.forEach(c=>c.send(o));return true;
+}
+peer.on('open',()=>$('me').textContent=id);
+let lastError='';
+peer.on('error',e=>{
+  if(e.type!==lastError)add(e.type==='peer-unavailable'?'Friend’s code not found. Check the latest code':'Connection problem: '+e.type);
+  lastError=e.type;
+});
+function revive(){if(peer.disconnected&&!peer.destroyed)peer.reconnect()}
+peer.on('disconnected',()=>setTimeout(revive,3000));
+peer.on('open',()=>lastError='');
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)revive()});
+peer.on('connection',c=>{confirm('Accept connection from '+c.peer+'?')?wire(c,false):c.on('open',()=>c.close())});
+$('link').onclick=()=>{join($('peer').value.trim());$('peer').value=''};
+$('send').onclick=()=>{
+  const v=$('msg').value.trim();
+  if(v&&send({kind:'text',data:v})){add('You: '+v);$('msg').value=''}
+};
+$('msg').onkeydown=e=>{if(e.key==='Enter')$('send').click()};
+$('pic').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  const data=await f.arrayBuffer();
+  if(send({kind:'img',data,type:f.type}))media('You:','img',data,f.type);
+  e.target.value='';
+};
+$('rec').onclick=async()=>{
+  if(recorder){recorder.stop();return}
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({audio:true});
+    const chunks=[];
+    recorder=new MediaRecorder(s,MediaRecorder.isTypeSupported('audio/mp4')?{mimeType:'audio/mp4'}:{});
+    recorder.ondataavailable=e=>chunks.push(e.data);
+    recorder.onstop=async()=>{
+      const type=recorder.mimeType,data=await new Blob(chunks,{type}).arrayBuffer();
+      recorder=null;s.getTracks().forEach(t=>t.stop());$('rec').textContent='Record voice';
+      if(send({kind:'audio',data,type}))media('You:','audio',data,type);
+    };
+    recorder.start();$('rec').textContent='Stop and send';
+  }catch(e){add('Allow microphone access to record')}
+};
+async function getStream(video){
+  if(!stream)stream=await navigator.mediaDevices.getUserMedia({audio:true,video});
+  return stream;
+}
+function drop(p){
+  const c=calls.get(p);calls.delete(p);if(c)c.close();
+  const v=document.getElementById('v-'+p);if(v)v.remove();
+}
+function hang(){
+  [...calls.keys()].forEach(drop);
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;
+}
+function watch(c){
+  calls.set(c.peer,c);
+  c.on('stream',s=>{
+    let v=document.getElementById('v-'+c.peer);
+    if(!v){v=document.createElement('video');v.id='v-'+c.peer;v.autoplay=v.playsInline=v.controls=true;$('videos').append(v)}
+    v.srcObject=s;v.play().catch(()=>add('Tap play to see and hear'));
+  });
+  c.on('close',()=>{drop(c.peer);if(!calls.size)hang()});
+}
+async function start(video){
+  if(!conns.size)return add('Connect to a friend first');
+  try{
+    const s=await getStream(video);
+    conns.forEach((_,p)=>{if(!calls.has(p))watch(peer.call(p,s,{metadata:{video}}))});
+    add('Calling…');
+  }catch(e){add('Allow camera and microphone access')}
+}
+$('call').onclick=()=>start(false);
+$('vcall').onclick=()=>start(true);
+peer.on('call',async c=>{
+  const video=!!(c.metadata&&c.metadata.video);
+  if(!conns.has(c.peer)||(!stream&&!confirm('Answer '+(video?'video':'voice')+' call from '+c.peer+'?')))return c.close();
+  try{c.answer(await getStream(video));watch(c)}
+  catch(e){add('Allow camera and microphone access')}
+});
+$('end').onclick=()=>{hang();add('Call ended')};
+</script>
+</body>
+</html>
